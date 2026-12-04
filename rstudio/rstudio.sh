@@ -177,7 +177,7 @@ if [[ "${ROLE}" == 'Master' ]]; then
   fi
 
   # Install RStudio Server
-  REPOSITORY_KEY=95C0FAF38DB3CCAD0C080A7BDC78B2DDEABC47B7
+  REPOSITORY_KEY=BA4EE5DE858FFFA7CFD8563908FC7B745769E9E4
   # apt-key is deprecated and missing on newer Debian/Ubuntu versions.
   if command -v apt-key &>/dev/null; then
     run_with_retries apt-key adv --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys "${REPOSITORY_KEY}"
