@@ -52,7 +52,7 @@ function recv_keys() {
     mkdir -p /etc/apt/trusted.gpg.d
     gpg --export B7B3B788A8D3785C > /etc/apt/trusted.gpg.d/mysql-repo.gpg
   else
-    retry_apt_command "(apt-get update || true) && \
+    retry_apt_command "apt-get update || true && \
       apt-get install -y gnupg2 && \
       apt-key adv --keyserver keyserver.ubuntu.com --recv-keys B7B3B788A8D3785C"
   fi
@@ -213,9 +213,9 @@ function remove_old_backports {
   oldstable=$(curl -s https://deb.debian.org/debian/dists/oldstable/Release | awk '/^Codename/ {print $2}');
   stable=$(curl -s https://deb.debian.org/debian/dists/stable/Release | awk '/^Codename/ {print $2}');
 
-  matched_files="$(grep -rsil '\-backports' /etc/apt/sources.list* || true)"
-  if [[ -n "$matched_files" ]]; then
-    for filename in "$matched_files"; do
+  local matched_files=( $(grep -rsil '\-backports' /etc/apt/sources.list* || true) )
+  if [[ ${#matched_files[@]} -gt 0 ]]; then
+    for filename in "${matched_files[@]}"; do
       grep -e "$oldstable-backports" -e "$stable-backports" "$filename" || \
         sed -i -e 's/^.*-backports.*$//' "$filename"
     done
