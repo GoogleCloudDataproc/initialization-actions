@@ -37,7 +37,7 @@ function add_sources(){
 
    if [[ $(echo "${DATAPROC_IMAGE_VERSION} >= 3.0" | bc -l) == 1 ]]; then
       curl -sL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" |
-         gpg --dearmor -o /etc/apt/trusted.gpg.d/scalasbt-release.gpg
+         gpg --batch --yes --dearmor -o /etc/apt/trusted.gpg.d/scalasbt-release.gpg
    else
       echo "deb https://repo.scala-sbt.org/scalasbt/debian /" | tee /etc/apt/sources.list.d/sbt_old.list
       curl -sL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" |
@@ -53,12 +53,15 @@ function install_sbt(){
 
 function ensure_java11(){
    local java_major_version=$(java -version 2>&1 | grep -oP 'version "?(1\.)?\K\d+' || true)
-   if [[ "${java_major_version}" -ge 17 ]]; then
+   if [[ "${java_major_version}" =~ ^[0-9]+$ ]] && [[ "${java_major_version}" -ge 17 ]]; then
       if apt-get install -yq openjdk-11-jdk; then
          export JAVA_HOME="/usr/lib/jvm/java-11-openjdk-$(dpkg --print-architecture)"
       else
          local arch="$(dpkg --print-architecture)"
-         [[ "${arch}" == "amd64" ]] && arch="x64"
+         case "${arch}" in
+            amd64) arch="x64" ;;
+            arm64) arch="aarch64" ;;
+         esac
          mkdir -p /usr/lib/jvm/temurin-11
          curl -fsSL "https://api.adoptium.net/v3/binary/latest/11/ga/linux/${arch}/jdk/hotspot/normal/eclipse" |
             tar -xz -C /usr/lib/jvm/temurin-11 --strip-components=1
