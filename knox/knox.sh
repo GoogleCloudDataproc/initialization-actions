@@ -17,7 +17,8 @@
 # This init script installs Apache Knox on the master node of a Cloud
 # Dataproc cluster.
 
-set -euxo pipefail
+# Do not use "set -x" to avoid printing secrets in clear in the logs.
+set -euo pipefail
 
 readonly KNOX_GW_CONFIG_GCS="$(/usr/share/google/get_metadata_value attributes/knox-gw-config)"
 readonly KNOX_GW_CONFIG="$(sudo -u knox mktemp -d -t knox-init-action-config-XXXX)"

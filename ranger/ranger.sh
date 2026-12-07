@@ -15,7 +15,8 @@
 #
 # This initialization action installs Apache Ranger on Dataproc Cluster.
 
-set -euxo pipefail
+# Do not use "set -x" to avoid printing passwords in clear in the logs.
+set -euo pipefail
 
 readonly NOT_SUPPORTED_MESSAGE="Ranger initialization action is not supported on Dataproc ${DATAPROC_VERSION}.
 Use Ranger Component instead: https://cloud.google.com/dataproc/docs/concepts/components/ranger"
@@ -159,7 +160,8 @@ function add_hdfs_plugin() {
       sleep 10
     done
 
-    cat <<EOF >service-hdfs.json
+    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
+      -X POST -d @- "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service" <<EOF
 {
     "configs": {
         "username": "admin",
@@ -175,8 +177,6 @@ function add_hdfs_plugin() {
     "version": 1
 }
 EOF
-    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
-      -X POST -d @service-hdfs.json "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service"
   elif [[ "${NODE_NAME}" =~ ^.*(-m-1)$ ]]; then
     # Waiting until HDFS plugin will be configured on m-0
     until hadoop fs -ls /tmp/ranger-hdfs-plugin-ready &>/dev/null; do
@@ -203,7 +203,8 @@ function add_hive_plugin() {
       sleep 10
     done
 
-    cat <<EOF >service-hive.json
+    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
+      -X POST -d @- "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service" <<EOF
 {
     "configs": {
         "username": "admin",
@@ -218,8 +219,6 @@ function add_hive_plugin() {
     "version": 1
 }
 EOF
-    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
-      -X POST -d @service-hive.json "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service"
   elif [[ "${NODE_NAME}" =~ ^.*(-m-1|-m-2)$ ]]; then
     # Waiting until hive plugin will be configured on m-0
     until hadoop fs -ls /tmp/ranger-hive-plugin-ready &>/dev/null; do
@@ -243,7 +242,8 @@ function add_yarn_plugin() {
       sleep 10
     done
 
-    cat <<EOF >service-yarn.json
+    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
+      -X POST -d @- "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service" <<EOF
 {
     "configs": {
         "username": "admin",
@@ -257,8 +257,6 @@ function add_yarn_plugin() {
     "version": 1
 }
 EOF
-    curl --user "admin:${RANGER_ADMIN_PASS}" -H "Content-Type: application/json" \
-      -X POST -d @service-yarn.json "http://localhost:${RANGER_ADMIN_PORT}/service/public/v2/api/service"
   elif [[ "${NODE_NAME}" =~ ^.*(-m-1|-m-2)$ ]]; then
     # Waiting until yarn plugin will be configured on m-0
     until hadoop fs -ls /tmp/ranger-yarn-plugin-ready &>/dev/null; do
