@@ -549,11 +549,12 @@ EOF
 function initialize_mysql_metastore_db() {
   log 'Initialzing MYSQL DB for Hive metastore ...'
 
-  # Check if metastore is initialized.
-  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e ''; then
+  # Check if metastore is initialized. Pass --no-defaults so any local /root/.my.cnf
+  # from the stopped in-cluster MySQL service does not override MYSQL_PWD.
+  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e ''; then
     if [[ ! "${DB_HIVE_METASTORE_REUSE,,}" == "true" ]]; then
       log "About to create hive user account."
-      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
+      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
 CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
 GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
 FLUSH PRIVILEGES;
@@ -564,11 +565,11 @@ EOF
     fi
   fi
 
-  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e "use ${METASTORE_DB}"; then
+  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e "use ${METASTORE_DB}"; then
     # Initialize a Hive metastore DB
     if [[ ! "${DB_HIVE_METASTORE_REUSE,,}" == "true" ]]; then
       log "About to create hive user account and ${METASTORE_DB} database."
-      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
+      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
 CREATE DATABASE IF NOT EXISTS ${METASTORE_DB};
 CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
 GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
