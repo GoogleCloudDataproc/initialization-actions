@@ -2097,12 +2097,13 @@ Before=hadoop-yarn-nodemanager.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'set -euo pipefail; for c in cpu,cpuacct devices; do if [[ -d "/sys/fs/cgroup/${c}" ]]; then mkdir -p "/sys/fs/cgroup/${c}/yarn"; chown -R yarn:yarn "/sys/fs/cgroup/${c}/yarn"; chmod -R u+rwX,g+rwX,o-w "/sys/fs/cgroup/${c}/yarn"; fi; done'
+ExecStart=/bin/bash -c 'set -euo pipefail; for c in cpu,cpuacct devices; do if [[ -d "/sys/fs/cgroup/${c}" ]]; then mkdir -p "/sys/fs/cgroup/${c}/yarn"; chown -R yarn:yarn "/sys/fs/cgroup/${c}/yarn" || true; chmod -R u+rwX,g+rwX,o-w "/sys/fs/cgroup/${c}/yarn" || true; fi; done'
 
 [Install]
 WantedBy=multi-user.target
 EOF
   chmod 0644 /etc/systemd/system/dataproc-cgroup-device-permissions.service
+  systemctl daemon-reload
 
   systemctl enable dataproc-cgroup-device-permissions
   systemctl start dataproc-cgroup-device-permissions
