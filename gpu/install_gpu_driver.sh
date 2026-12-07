@@ -2090,16 +2090,19 @@ function configure_gpu_isolation() {
   fi
 
   # Configure a systemd unit to ensure that permissions are set on restart
-  cat >/etc/systemd/system/dataproc-cgroup-device-permissions.service<<EOF
+  cat >/etc/systemd/system/dataproc-cgroup-device-permissions.service <<'EOF'
 [Unit]
 Description=Set permissions to allow YARN to access device directories
+Before=hadoop-yarn-nodemanager.service
 
 [Service]
-ExecStart=/bin/bash -c "chmod a+rwx -R /sys/fs/cgroup/cpu,cpuacct; chmod a+rwx -R /sys/fs/cgroup/devices"
+Type=oneshot
+ExecStart=/bin/bash -c 'set -euo pipefail; for c in cpu,cpuacct devices; do if [[ -d "/sys/fs/cgroup/${c}" ]]; then mkdir -p "/sys/fs/cgroup/${c}/yarn"; chown -R yarn:yarn "/sys/fs/cgroup/${c}/yarn"; chmod -R u+rwX,g+rwX,o-w "/sys/fs/cgroup/${c}/yarn"; fi; done'
 
 [Install]
 WantedBy=multi-user.target
 EOF
+  chmod 0644 /etc/systemd/system/dataproc-cgroup-device-permissions.service
 
   systemctl enable dataproc-cgroup-device-permissions
   systemctl start dataproc-cgroup-device-permissions
