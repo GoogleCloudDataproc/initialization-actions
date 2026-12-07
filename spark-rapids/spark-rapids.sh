@@ -1103,7 +1103,7 @@ Before=hadoop-yarn-nodemanager.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'set -euo pipefail; for c in cpu,cpuacct devices; do if [[ -d "/sys/fs/cgroup/${c}" ]]; then mkdir -p "/sys/fs/cgroup/${c}/yarn"; chown -R yarn:yarn "/sys/fs/cgroup/${c}/yarn" || true; chmod -R u+rwX,g+rwX,o-w "/sys/fs/cgroup/${c}/yarn" || true; fi; done'
+ExecStart=/bin/bash -c "set -euo pipefail; if [[ -d /sys/fs/cgroup/cpu,cpuacct ]]; then mkdir -p /sys/fs/cgroup/cpu,cpuacct/yarn; chown -R yarn:yarn /sys/fs/cgroup/cpu,cpuacct/yarn || true; chmod -R u+rwX,g+rwX,o-w /sys/fs/cgroup/cpu,cpuacct/yarn || true; fi; if [[ -d /sys/fs/cgroup/devices ]]; then mkdir -p /sys/fs/cgroup/devices/yarn; chown -R yarn:yarn /sys/fs/cgroup/devices/yarn || true; chmod -R u+rwX,g+rwX,o-w /sys/fs/cgroup/devices/yarn || true; fi"
 
 [Install]
 WantedBy=multi-user.target
