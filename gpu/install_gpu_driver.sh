@@ -2093,6 +2093,8 @@ function configure_gpu_isolation() {
   # sub-hierarchies with yarn:yarn access (never touching controller roots) and
   # keep them pinned so systemd cgroup trimming (e.g. systemd 239 on Rocky 8
   # during daemon-reload or session teardown) cannot rmdir empty yarn cgroups.
+  # Delegate=yes prevents systemd from migrating the pin process back out of
+  # /yarn on daemon-reload and keeps the legacy controllers realized on -.slice.
   mkdir -p /usr/local/sbin
   cat >/usr/local/sbin/dataproc-cgroup-device-permissions.sh <<'EOF_CGROUP_SCRIPT'
 #!/bin/bash
@@ -2142,6 +2144,7 @@ ConditionPathIsDirectory=|/sys/fs/cgroup/devices
 [Service]
 Type=forking
 PIDFile=/run/dataproc-cgroup-device-permissions.pid
+Delegate=yes
 ExecStart=/bin/bash /usr/local/sbin/dataproc-cgroup-device-permissions.sh
 Restart=on-failure
 
