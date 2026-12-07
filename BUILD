@@ -7,9 +7,7 @@ test_suite(
         ":test_dr_elephant",
         ":test_hive_hcatalog",
         ":test_spark_rapids",
-        ":test_starburst_presto",
         "//alluxio:test_alluxio",
-        "//atlas:test_atlas",
         "//bigtable:test_bigtable",
         "//conda:test_conda",
         "//connectors:test_connectors",
@@ -27,7 +25,6 @@ test_suite(
         "//livy:test_livy",
         "//mlvm:test_mlvm",
         "//oozie:test_oozie",
-        "//presto:test_presto",
         "//ranger:test_ranger",
         "//rapids:test_rapids",
         "//rstudio:test_rstudio",
@@ -93,19 +90,6 @@ py_test(
     data = ["hive-hcatalog/hive-hcatalog.sh"],
     local = True,
     shard_count = 8,
-    deps = [
-        "//integration_tests:dataproc_test_case",
-        "@io_abseil_py//absl/testing:parameterized",
-    ],
-)
-
-py_test(
-    name = "test_starburst_presto",
-    size = "enormous",
-    srcs = ["starburst-presto/test_starburst_presto.py"],
-    data = ["starburst-presto/presto.sh"],
-    local = True,
-    shard_count = 6,
     deps = [
         "//integration_tests:dataproc_test_case",
         "@io_abseil_py//absl/testing:parameterized",

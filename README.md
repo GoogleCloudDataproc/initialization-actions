@@ -21,7 +21,7 @@ REGION=<region>
 CLUSTER=<cluster_name>
 gcloud dataproc clusters create ${CLUSTER} \
     --region ${REGION} \
-    --initialization-actions gs://goog-dataproc-initialization-actions-${REGION}/presto/presto.sh
+    --initialization-actions gs://goog-dataproc-initialization-actions-${REGION}/connectors/connectors.sh
 ```
 
 **:warning: NOTICE:** For production usage, before creating clusters, it is strongly recommended
@@ -32,8 +32,8 @@ from upstream in the cluster:
 ```bash
 BUCKET=<your_init_actions_bucket>
 CLUSTER=<cluster_name>
-gsutil cp presto/presto.sh gs://${BUCKET}/
-gcloud dataproc clusters create ${CLUSTER} --initialization-actions gs://${BUCKET}/presto.sh
+gsutil cp connectors/connectors.sh gs://${BUCKET}/
+gcloud dataproc clusters create ${CLUSTER} --initialization-actions gs://${BUCKET}/connectors.sh
 ```
 
 You can decide when to sync your copy of the initialization action with any changes to the initialization action that occur in the GitHub repository. Doing this is also useful if you want to modify initialization actions to meet your needs.
@@ -56,7 +56,6 @@ This repository currently offers the following actions for use with Dataproc clu
   * [Apache Livy](https://livy.incubator.apache.org/)
   * [Apache Oozie](http://oozie.apache.org)
   * [Apache ZooKeeper](http://zookeeper.apache.org)
-  * [Presto](http://prestodb.io)
 * Improve data science and interactive experiences
   * [Miniconda](https://conda.io/docs/)
   * [Apache Zeppelin](http://zeppelin.apache.org)
@@ -85,6 +84,11 @@ by Dataproc:
   Vertex AI Workbench, which integrates with Dataproc.
 * [Jupyter](http://jupyter.org/): This has been replaced with the
   [Jupyter Optional Component](https://cloud.google.com/dataproc/docs/concepts/components/jupyter).
+* [Apache Atlas](https://atlas.apache.org/): No longer supported in active
+  Dataproc image versions.
+* [Presto](http://prestodb.io) and Starburst Presto: No longer supported; use
+  the [Trino Optional Component](https://cloud.google.com/dataproc/docs/concepts/components/trino)
+  instead.
 
 ## Initialization actions on single node clusters
 
