@@ -244,7 +244,7 @@ TimeoutSec=10m
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod a+rw ${INIT_SCRIPT}
+  chmod 0644 "${INIT_SCRIPT}"
   systemctl enable atlas
   nohup systemctl start atlas || err 'Unable to start atlas service'
 
