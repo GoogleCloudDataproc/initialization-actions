@@ -2089,24 +2089,82 @@ function configure_gpu_isolation() {
     printf '\n[gpu]\nmodule.enabled=true\n[cgroups]\nroot=/sys/fs/cgroup\nyarn-hierarchy=yarn\n' >> "${HADOOP_CONF_DIR}/container-executor.cfg"
   fi
 
-  # Configure a systemd unit to ensure that permissions are set on restart
-  cat >/etc/systemd/system/dataproc-cgroup-device-permissions.service <<'EOF'
+  # Install a helper script and systemd units to prepare the YARN cgroup
+  # sub-hierarchies with yarn:yarn access (never touching controller roots) and
+  # keep them pinned so systemd cgroup trimming (e.g. systemd 239 on Rocky 8
+  # during daemon-reload or session teardown) cannot rmdir empty yarn cgroups.
+  mkdir -p /usr/local/sbin
+  cat >/usr/local/sbin/dataproc-cgroup-device-permissions.sh <<'EOF_CGROUP_SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
+setup_only=0
+if [[ "${1:-}" == "--setup-only" ]]; then
+  setup_only=1
+fi
+
+has_controller=0
+for controller in cpu,cpuacct devices; do
+  if [[ -d "/sys/fs/cgroup/${controller}" ]]; then
+    has_controller=1
+    mkdir -p "/sys/fs/cgroup/${controller}/yarn"
+    chown -R yarn:yarn "/sys/fs/cgroup/${controller}/yarn" || true
+    chmod -R u+rwX,g+rwX,o-w "/sys/fs/cgroup/${controller}/yarn" || true
+  fi
+done
+
+if [[ "${setup_only}" -eq 1 || "${has_controller}" -eq 0 ]]; then
+  exit 0
+fi
+
+sleep infinity </dev/null >/dev/null 2>&1 &
+pin_pid=$!
+
+for controller in cpu,cpuacct devices; do
+  if [[ -f "/sys/fs/cgroup/${controller}/yarn/cgroup.procs" ]]; then
+    echo "${pin_pid}" > "/sys/fs/cgroup/${controller}/yarn/cgroup.procs" || true
+  fi
+done
+
+mkdir -p /run
+printf '%s\n' "${pin_pid}" > /run/dataproc-cgroup-device-permissions.pid
+chmod 0644 /run/dataproc-cgroup-device-permissions.pid
+EOF_CGROUP_SCRIPT
+  chmod 0755 /usr/local/sbin/dataproc-cgroup-device-permissions.sh
+
+  cat >/etc/systemd/system/dataproc-cgroup-device-permissions.service <<'EOF_CGROUP_SERVICE'
 [Unit]
 Description=Set permissions to allow YARN to access device directories
 Before=hadoop-yarn-nodemanager.service
+ConditionPathIsDirectory=|/sys/fs/cgroup/cpu,cpuacct
+ConditionPathIsDirectory=|/sys/fs/cgroup/devices
 
 [Service]
-Type=oneshot
-ExecStart=/bin/bash -c "set -euo pipefail; if [[ -d /sys/fs/cgroup/cpu,cpuacct ]]; then mkdir -p /sys/fs/cgroup/cpu,cpuacct/yarn; chown -R yarn:yarn /sys/fs/cgroup/cpu,cpuacct/yarn || true; chmod -R u+rwX,g+rwX,o-w /sys/fs/cgroup/cpu,cpuacct/yarn || true; fi; if [[ -d /sys/fs/cgroup/devices ]]; then mkdir -p /sys/fs/cgroup/devices/yarn; chown -R yarn:yarn /sys/fs/cgroup/devices/yarn || true; chmod -R u+rwX,g+rwX,o-w /sys/fs/cgroup/devices/yarn || true; fi"
+Type=forking
+PIDFile=/run/dataproc-cgroup-device-permissions.pid
+ExecStart=/bin/bash /usr/local/sbin/dataproc-cgroup-device-permissions.sh
+Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
-EOF
+EOF_CGROUP_SERVICE
   chmod 0644 /etc/systemd/system/dataproc-cgroup-device-permissions.service
-  systemctl daemon-reload
 
+  mkdir -p /etc/systemd/system/hadoop-yarn-nodemanager.service.d
+  chmod 0755 /etc/systemd/system/hadoop-yarn-nodemanager.service.d
+  cat >/etc/systemd/system/hadoop-yarn-nodemanager.service.d/dataproc-cgroup-device-permissions.conf <<'EOF_NM_DROPIN'
+[Unit]
+Wants=dataproc-cgroup-device-permissions.service
+After=dataproc-cgroup-device-permissions.service
+
+[Service]
+ExecStartPre=+/bin/bash /usr/local/sbin/dataproc-cgroup-device-permissions.sh --setup-only
+EOF_NM_DROPIN
+  chmod 0644 /etc/systemd/system/hadoop-yarn-nodemanager.service.d/dataproc-cgroup-device-permissions.conf
+
+  systemctl daemon-reload
   systemctl enable dataproc-cgroup-device-permissions
-  systemctl start dataproc-cgroup-device-permissions
+  systemctl restart dataproc-cgroup-device-permissions
 }
 
 function nvsmi() {
