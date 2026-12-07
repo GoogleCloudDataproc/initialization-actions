@@ -15,8 +15,7 @@
 # This init script installs RStudio Server on the master node of a Cloud
 # Dataproc cluster.
 
-# Do not use "set -x" to avoid printing passwords in clear in the logs.
-set -euo pipefail
+set -euxo pipefail
 
 function os_id()       ( set +x ;  grep '^ID=' /etc/os-release | cut -d= -f2 | xargs ; )
 function os_version()  ( set +x ;  grep '^VERSION_ID=' /etc/os-release | cut -d= -f2 | xargs ; )
@@ -53,7 +52,15 @@ function is_debuntu()  ( set +x ;  is_debian || is_ubuntu ; )
 ROLE="$(/usr/share/google/get_metadata_value attributes/dataproc-role)"
 
 USER_NAME="$(/usr/share/google/get_metadata_value attributes/rstudio-user || echo rstudio)"
+# Temporarily disable xtrace so USER_PASSWORD is never logged in clear text.
+{ set +x; } 2>/dev/null
 USER_PASSWORD="$(/usr/share/google/get_metadata_value attributes/rstudio-password || true)"
+if [[ -n "${USER_PASSWORD}" ]]; then
+  HAS_USER_PASSWORD=1
+else
+  HAS_USER_PASSWORD=0
+fi
+set -x
 
 OS_ID=$(lsb_release -is | tr '[:upper:]' '[:lower:]')
 OS_CODE=$(lsb_release -cs)
@@ -165,7 +172,8 @@ if [[ "${ROLE}" == 'Master' ]]; then
   if [[ ${OS_ID} == debian ]] && [[ $(echo "${DATAPROC_IMAGE_VERSION} <= 2.1" | bc -l) == 1 ]]; then
     repair_old_backports
   fi
-  if [[ -n ${USER_PASSWORD} ]] && ((${#USER_PASSWORD} < 7)); then
+  { set +x; } 2>/dev/null
+  if [[ -n "${USER_PASSWORD}" ]] && ((${#USER_PASSWORD} < 7)); then
     echo "You must specify a password of at least 7 characters for user '$USER_NAME' through metadata 'rstudio-password'."
     exit 1
   fi
@@ -177,6 +185,7 @@ if [[ "${ROLE}" == 'Master' ]]; then
     echo "RStudio user name and password must not be the same."
     exit 3
   fi
+  set -x
 
   # Install RStudio Server
   if ! command -v gpg &>/dev/null; then
@@ -217,11 +226,13 @@ if [[ "${ROLE}" == 'Master' ]]; then
   fi
   if ! id -u "${USER_NAME}"; then
     useradd --create-home --gid "${USER_NAME}" "${USER_NAME}"
-    if [[ -n "${USER_PASSWORD}" ]]; then
+    if [[ "${HAS_USER_PASSWORD}" -eq 1 ]]; then
+      { set +x; } 2>/dev/null
       echo "${USER_NAME}:${USER_PASSWORD}" | chpasswd
+      set -x
     fi
   fi
-  if [[ -z "${USER_PASSWORD}" ]]; then
+  if [[ "${HAS_USER_PASSWORD}" -eq 0 ]]; then
     service_file=/etc/systemd/system/rstudio-server.service
     if [[ "${OS_CODE}" == "bookworm" ]] || [[ "${OS_CODE}" == "trixie" ]] || [[ "${OS_CODE}" == "jammy" ]] || [[ "${OS_CODE}" == "noble" ]]; then
       service_file=/lib/systemd/system/rstudio-server.service
