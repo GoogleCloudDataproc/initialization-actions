@@ -595,10 +595,10 @@ function initialize_postgres_metastore_db() {
 CREATE USER ${DB_HIVE_USER} WITH PASSWORD '${DB_HIVE_PASSWORD}';
 EOF
   fi
-  if ! PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c '\c "${METASTORE_DB}" ' ; then
+  if ! PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c "\\c ${METASTORE_DB}" ; then
     log 'Create Hive Metastore database...'
     PGPASSWORD="${DB_ADMIN_PASSWORD}" psql "${admin_connection}" -c "CREATE DATABASE ${METASTORE_DB};"
-    PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c '\c "${METASTORE_DB}" '
+    PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c "\\c ${METASTORE_DB}"
     PGPASSWORD="${DB_ADMIN_PASSWORD}" psql "${admin_connection}" -c "GRANT ALL PRIVILEGES ON DATABASE ${METASTORE_DB} TO ${DB_HIVE_USER} ;"
 
     log 'Create Hive Metastore schema...'
