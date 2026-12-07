@@ -79,6 +79,11 @@ Previously, this repo provided init actions for the following, which have
 since been removed because equivalent functionality is now provided directly
 by Dataproc:
 
+* [Apache Knox](https://knox.apache.org/): Knox is provided directly by Dataproc
+  images (e.g., via
+  [Component Gateway](https://cloud.google.com/dataproc/docs/concepts/accessing/dataproc-gateways)).
+* [Apache Ranger](https://ranger.apache.org/): This has been replaced with the
+  [Ranger Optional Component](https://cloud.google.com/dataproc/docs/concepts/components/ranger).
 * [Apache Tez](http://tez.apache.org): This is now pre-installed in all
   current Dataproc image versions.
 * [Datalab](https://cloud.google.com/datalab/): Datalab has been replaced by
