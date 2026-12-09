@@ -101,6 +101,18 @@ function repair_old_backports {
     perl -pi -e "s{^(deb[^\s]*) https?://[^/]+/debian ${oldoldstable}-backports }
                   {\$1 https://archive.debian.org/debian ${oldoldstable}-backports }g" "${filename}"
   done
+
+  local security_files=( $(grep -rsil 'bullseye-security' /etc/apt/sources.list*||:) )
+  if [[ ${#security_files[@]} -gt 0 ]]; then
+    local security_mirror="https://snapshot.debian.org/archive/debian-security/20260830T000000Z"
+    if curl -fsSLI --connect-timeout 5 --max-time 10 "https://archive.debian.org/debian-security/dists/bullseye-security/InRelease" >/dev/null 2>&1; then
+      security_mirror="https://archive.debian.org/debian-security"
+    fi
+    for filename in "${security_files[@]}"; do
+      sed -i "s|https\?://[^/]\+/debian-security|${security_mirror}|g" "${filename}"
+    done
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until
+  fi
 }
 
 function update_apt_get() {
@@ -165,7 +177,7 @@ if [[ "${ROLE}" == 'Master' ]]; then
   fi
 
   # Install RStudio Server
-  REPOSITORY_KEY=95C0FAF38DB3CCAD0C080A7BDC78B2DDEABC47B7
+  REPOSITORY_KEY=BA4EE5DE858FFFA7CFD8563908FC7B745769E9E4
   # apt-key is deprecated and missing on newer Debian/Ubuntu versions.
   if command -v apt-key &>/dev/null; then
     run_with_retries apt-key adv --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys "${REPOSITORY_KEY}"
