@@ -52,7 +52,15 @@ function is_debuntu()  ( set +x ;  is_debian || is_ubuntu ; )
 ROLE="$(/usr/share/google/get_metadata_value attributes/dataproc-role)"
 
 USER_NAME="$(/usr/share/google/get_metadata_value attributes/rstudio-user || echo rstudio)"
+# Temporarily disable xtrace so USER_PASSWORD is never logged in clear text.
+{ set +x; } 2>/dev/null
 USER_PASSWORD="$(/usr/share/google/get_metadata_value attributes/rstudio-password || true)"
+if [[ -n "${USER_PASSWORD}" ]]; then
+  HAS_USER_PASSWORD=1
+else
+  HAS_USER_PASSWORD=0
+fi
+set -x
 
 OS_ID=$(lsb_release -is | tr '[:upper:]' '[:lower:]')
 OS_CODE=$(lsb_release -cs)
@@ -137,21 +145,35 @@ function run_with_retries() {
 }
 
 function install_package() {
-  local LIBDEFLATE0_URL="http://archive.ubuntu.com/ubuntu/pool/universe/libd/libdeflate/libdeflate0_1.5-3_amd64.deb"
-  local LIBDEFLATE_DEV_URL="http://archive.ubuntu.com/ubuntu/pool/universe/libd/libdeflate/libdeflate-dev_1.5-3_amd64.deb"
-  TMP_DIR=$(mktemp -d)
-  wget -q -P "${TMP_DIR}" "${LIBDEFLATE0_URL}"
-  dpkg -i "${TMP_DIR}/$(basename "${LIBDEFLATE0_URL}")"
-  wget -q -P "${TMP_DIR}" "${LIBDEFLATE_DEV_URL}"
-  dpkg -i "${TMP_DIR}/$(basename "${LIBDEFLATE_DEV_URL}")"
-  rm -rf "${TMP_DIR}"
+  local -r libdeflate0_url="https://archive.ubuntu.com/ubuntu/pool/universe/libd/libdeflate/libdeflate0_1.5-3_amd64.deb"
+  local -r libdeflate0_sha256="76ff9779c054cb4012bc88797a5f30e44893ff2364e2d944639d82ab8be87c20"
+  local -r libdeflate_dev_url="https://archive.ubuntu.com/ubuntu/pool/universe/libd/libdeflate/libdeflate-dev_1.5-3_amd64.deb"
+  local -r libdeflate_dev_sha256="10f253dcb58e7b43bac7880d861293cb42f020bc888d20c5c633c2a3eccc4640"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local -r libdeflate0_deb="${tmp_dir}/$(basename "${libdeflate0_url}")"
+  local -r libdeflate_dev_deb="${tmp_dir}/$(basename "${libdeflate_dev_url}")"
+
+  if ! (
+    wget --https-only -q -O "${libdeflate0_deb}" "${libdeflate0_url}" &&
+      echo "${libdeflate0_sha256}  ${libdeflate0_deb}" | sha256sum -c - &&
+      wget --https-only -q -O "${libdeflate_dev_deb}" "${libdeflate_dev_url}" &&
+      echo "${libdeflate_dev_sha256}  ${libdeflate_dev_deb}" | sha256sum -c - &&
+      dpkg -i "${libdeflate0_deb}" &&
+      dpkg -i "${libdeflate_dev_deb}"
+  ); then
+    rm -rf "${tmp_dir}"
+    return 1
+  fi
+  rm -rf "${tmp_dir}"
 }
 
 if [[ "${ROLE}" == 'Master' ]]; then
   if [[ ${OS_ID} == debian ]] && [[ $(echo "${DATAPROC_IMAGE_VERSION} <= 2.1" | bc -l) == 1 ]]; then
     repair_old_backports
   fi
-  if [[ -n ${USER_PASSWORD} ]] && ((${#USER_PASSWORD} < 7)); then
+  { set +x; } 2>/dev/null
+  if [[ -n "${USER_PASSWORD}" ]] && ((${#USER_PASSWORD} < 7)); then
     echo "You must specify a password of at least 7 characters for user '$USER_NAME' through metadata 'rstudio-password'."
     exit 1
   fi
@@ -163,26 +185,32 @@ if [[ "${ROLE}" == 'Master' ]]; then
     echo "RStudio user name and password must not be the same."
     exit 3
   fi
+  set -x
 
   # Install RStudio Server
-  REPOSITORY_KEY=95C0FAF38DB3CCAD0C080A7BDC78B2DDEABC47B7
-  # apt-key is deprecated and missing on newer Debian/Ubuntu versions.
-  if command -v apt-key &>/dev/null; then
-    run_with_retries apt-key adv --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys "${REPOSITORY_KEY}"
-  else
-    update_apt_get && apt-get install -y gnupg dirmngr
-    run_with_retries gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys "${REPOSITORY_KEY}"
-    gpg --export "${REPOSITORY_KEY}" > /etc/apt/trusted.gpg.d/rstudio.gpg
+  if ! command -v gpg &>/dev/null; then
+    update_apt_get && apt-get install -y gnupg
   fi
-  # https://cran.r-project.org/bin/linux/ubuntu/
+  CRAN_KEYRING='/usr/share/keyrings/cran.gpg'
+  mkdir -p /usr/share/keyrings
   if [[ "${OS_ID}" == "ubuntu" ]]; then
-    curl -fsSL --retry-connrefused --retry 10 --retry-max-time 30 https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc | tee -a /etc/apt/trusted.gpg.d/cran_ubuntu_key.asc
+    # https://cran.r-project.org/bin/linux/ubuntu/
+    curl -fsSL --retry-connrefused --retry 10 --retry-max-time 30 \
+      https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc |
+      gpg --batch --yes --dearmor -o "${CRAN_KEYRING}"
+  else
+    # https://cran.r-project.org/bin/linux/debian/
+    REPOSITORY_KEY=BA4EE5DE858FFFA7CFD8563908FC7B745769E9E4
+    curl -fsSL --retry-connrefused --retry 10 --retry-max-time 30 \
+      "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${REPOSITORY_KEY}" |
+      gpg --batch --yes --dearmor -o "${CRAN_KEYRING}"
   fi
+  chmod 0644 "${CRAN_KEYRING}"
   cran_suffix="cran40"
   if [[ "${OS_ID}" == "debian" ]] && [[ "${OS_CODE}" == "trixie" ]]; then
     cran_suffix="cran46"
   fi
-  echo "deb http://cran.r-project.org/bin/linux/${OS_ID} ${OS_CODE}-${cran_suffix}/" > /etc/apt/sources.list.d/cran.list
+  echo "deb [signed-by=${CRAN_KEYRING}] https://cran.r-project.org/bin/linux/${OS_ID} ${OS_CODE}-${cran_suffix}/" > /etc/apt/sources.list.d/cran.list
   if [[ ${OS_ID} == ubuntu ]] && [[ $(echo "${DATAPROC_IMAGE_VERSION} < 2.1" | bc -l) == 1 ]]; then
     install_package
   fi
@@ -198,11 +226,13 @@ if [[ "${ROLE}" == 'Master' ]]; then
   fi
   if ! id -u "${USER_NAME}"; then
     useradd --create-home --gid "${USER_NAME}" "${USER_NAME}"
-    if [[ -n "${USER_PASSWORD}" ]]; then
+    if [[ "${HAS_USER_PASSWORD}" -eq 1 ]]; then
+      { set +x; } 2>/dev/null
       echo "${USER_NAME}:${USER_PASSWORD}" | chpasswd
+      set -x
     fi
   fi
-  if [[ -z "${USER_PASSWORD}" ]]; then
+  if [[ "${HAS_USER_PASSWORD}" -eq 0 ]]; then
     service_file=/etc/systemd/system/rstudio-server.service
     if [[ "${OS_CODE}" == "bookworm" ]] || [[ "${OS_CODE}" == "trixie" ]] || [[ "${OS_CODE}" == "jammy" ]] || [[ "${OS_CODE}" == "noble" ]]; then
       service_file=/lib/systemd/system/rstudio-server.service
