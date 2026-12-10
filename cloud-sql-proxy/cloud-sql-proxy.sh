@@ -487,14 +487,18 @@ ExecStart=/bin/sh -c '${PROXY_BIN} ${dir_options} \
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod a+rw ${INIT_SCRIPT}
+  chmod 0644 "${INIT_SCRIPT}"
 
   if [[ $ENABLE_CLOUD_SQL_METASTORE == "true" ]]; then
     local db_url=jdbc:${DEFAULT_DB_PROTO["${CLOUDSQL_INSTANCE_TYPE}"]}://localhost:${METASTORE_PROXY_PORT}/${METASTORE_DB}?allowPublicKeyRetrieval=true
     local db_driver=${DEFAULT_DB_DRIVER["${CLOUDSQL_INSTANCE_TYPE}"]}
 
-    # Update hive-site.xml
-    cat <<EOF >hive-template.xml
+    # Update hive-site.xml using a private temporary file so plaintext passwords do not persist on disk.
+    local hive_template
+    hive_template="$(mktemp)"
+    chmod 0600 "${hive_template}"
+    local merge_status=0
+    cat <<EOF >"${hive_template}" || merge_status=$?
 <?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
 <configuration>
   <property>
@@ -517,10 +521,16 @@ EOF
 </configuration>
 EOF
 
-    bdconfig merge_configurations \
-      --configuration_file /etc/hive/conf/hive-site.xml \
-      --source_configuration_file hive-template.xml \
-      --clobber
+    if [[ "${merge_status}" -eq 0 ]]; then
+      bdconfig merge_configurations \
+        --configuration_file /etc/hive/conf/hive-site.xml \
+        --source_configuration_file "${hive_template}" \
+        --clobber || merge_status=$?
+    fi
+    rm -f "${hive_template}"
+    if [[ "${merge_status}" -ne 0 ]]; then
+      return "${merge_status}"
+    fi
 
     hive_gsm_property=$(bdconfig get_property_value \
       --configuration_file "/etc/hive/conf/hive-site.xml" \
@@ -538,38 +548,33 @@ EOF
 
 function initialize_mysql_metastore_db() {
   log 'Initialzing MYSQL DB for Hive metastore ...'
-  local db_password_param='--password='
-  if [[ -n ${DB_ADMIN_PASSWORD} ]]; then
-      db_password_param+=${DB_ADMIN_PASSWORD}
-  fi
-  local db_hive_password_param=''
-  if [[ -n ${DB_HIVE_PASSWORD} ]]; then
-    db_hive_password_param+="-p${DB_HIVE_PASSWORD}"
-  fi
 
-  # Check if metastore is initialized.
-  if ! mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" "${db_hive_password_param}" --get-server-public-key -e ''; then
+  # Check if metastore is initialized. Pass --no-defaults so any local /root/.my.cnf
+  # from the stopped in-cluster MySQL service does not override MYSQL_PWD.
+  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e ''; then
     if [[ ! "${DB_HIVE_METASTORE_REUSE,,}" == "true" ]]; then
       log "About to create hive user account."
-      mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" "${db_password_param}" --get-server-public-key -e \
-        "CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
-         GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
-         FLUSH PRIVILEGES;"
+      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
+CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
+GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
+FLUSH PRIVILEGES;
+EOF
       log "Hive user account created."
     else
       log "Re-using existing hive user account"
     fi
   fi
 
-  if ! mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" "${db_hive_password_param}" --get-server-public-key -e "use ${METASTORE_DB}"; then
+  if ! MYSQL_PWD="${DB_HIVE_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_HIVE_USER}" --get-server-public-key -e "use ${METASTORE_DB}"; then
     # Initialize a Hive metastore DB
     if [[ ! "${DB_HIVE_METASTORE_REUSE,,}" == "true" ]]; then
       log "About to create hive user account and ${METASTORE_DB} database."
-      mysql -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" "${db_password_param}" --get-server-public-key -e \
-        "CREATE DATABASE IF NOT EXISTS ${METASTORE_DB};
-         CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
-         GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
-         FLUSH PRIVILEGES;"
+      MYSQL_PWD="${DB_ADMIN_PASSWORD}" mysql --no-defaults -h 127.0.0.1 -P "${METASTORE_PROXY_PORT}" -u "${DB_ADMIN_USER}" --get-server-public-key <<EOF
+CREATE DATABASE IF NOT EXISTS ${METASTORE_DB};
+CREATE USER IF NOT EXISTS '${DB_HIVE_USER}'@'%' IDENTIFIED BY '${DB_HIVE_PASSWORD}';
+GRANT ALL PRIVILEGES ON ${METASTORE_DB}.* TO '${DB_HIVE_USER}'@'%';
+FLUSH PRIVILEGES;
+EOF
       log "Hive user account created"
       /usr/lib/hive/bin/schematool -dbType mysql -initSchema || err 'Failed to set mysql schema.'
       log 'MYSQL DB initialized for Hive metastore'
@@ -581,19 +586,21 @@ function initialize_mysql_metastore_db() {
 
 function initialize_postgres_metastore_db() {
   log 'Initialzing POSTGRES DB for Hive metastore ...'
-  local admin_connection=postgresql://"${DB_ADMIN_USER}":"${DB_ADMIN_PASSWORD}"@127.0.0.1:"${METASTORE_PROXY_PORT}"/
-  local hive_connection=postgresql://"${DB_HIVE_USER}":"${DB_HIVE_PASSWORD}"@127.0.0.1:"${METASTORE_PROXY_PORT}"/postgres
+  local admin_connection="postgresql://${DB_ADMIN_USER}@127.0.0.1:${METASTORE_PROXY_PORT}/"
+  local hive_connection="postgresql://${DB_HIVE_USER}@127.0.0.1:${METASTORE_PROXY_PORT}/postgres"
 
   # Check if metastore is initialized.
-  if ! psql "${hive_connection}" -c ''; then
+  if ! PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c ''; then
     log 'Create DB Hive user...'
-    psql "${admin_connection}" -c "CREATE USER ${DB_HIVE_USER} WITH PASSWORD '${DB_HIVE_PASSWORD}';"
+    PGPASSWORD="${DB_ADMIN_PASSWORD}" psql "${admin_connection}" -v ON_ERROR_STOP=1 <<EOF
+CREATE USER ${DB_HIVE_USER} WITH PASSWORD '${DB_HIVE_PASSWORD}';
+EOF
   fi
-  if ! psql "${hive_connection}" -c '\c "${METASTORE_DB}" ' ; then
+  if ! PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c "\\c ${METASTORE_DB}" ; then
     log 'Create Hive Metastore database...'
-    psql "${admin_connection}" -c "CREATE DATABASE ${METASTORE_DB};"
-    psql "${hive_connection}" -c '\c "${METASTORE_DB}" '
-    psql "${admin_connection}" -c "GRANT ALL PRIVILEGES ON DATABASE ${METASTORE_DB} TO ${DB_HIVE_USER} ;"
+    PGPASSWORD="${DB_ADMIN_PASSWORD}" psql "${admin_connection}" -c "CREATE DATABASE ${METASTORE_DB};"
+    PGPASSWORD="${DB_HIVE_PASSWORD}" psql "${hive_connection}" -c "\\c ${METASTORE_DB}"
+    PGPASSWORD="${DB_ADMIN_PASSWORD}" psql "${admin_connection}" -c "GRANT ALL PRIVILEGES ON DATABASE ${METASTORE_DB} TO ${DB_HIVE_USER} ;"
 
     log 'Create Hive Metastore schema...'
     /usr/lib/hive/bin/schematool -dbType postgres -initSchema ||
