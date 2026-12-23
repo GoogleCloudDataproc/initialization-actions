@@ -17,9 +17,9 @@ print("Verifying plaintext TCP connection is rejected...")
 try:
   Client(f"tcp://{master_hostname}:8786", timeout="5s")
   raise AssertionError("Unauthenticated plaintext TCP connection unexpectedly succeeded!")
+except AssertionError:
+  raise
 except Exception as exc:
-  if isinstance(exc, AssertionError):
-    raise
   print(f"Plaintext TCP connection properly rejected: {exc}")
 
 print("timeout here means scheduler service may not be running")
