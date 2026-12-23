@@ -107,8 +107,17 @@ yarn:
 EOF
 }
 
+GCS_USE_GCLOUD_STORAGE=""
+
 function gcs_cp() {
-  if gcloud --help >/dev/null 2>&1 && gcloud storage --help >/dev/null 2>&1; then
+  if [[ -z "${GCS_USE_GCLOUD_STORAGE}" ]]; then
+    if command -v gcloud >/dev/null 2>&1 && gcloud storage --help >/dev/null 2>&1; then
+      GCS_USE_GCLOUD_STORAGE="true"
+    else
+      GCS_USE_GCLOUD_STORAGE="false"
+    fi
+  fi
+  if [[ "${GCS_USE_GCLOUD_STORAGE}" == "true" ]]; then
     gcloud storage cp "$@"
   else
     gsutil cp "$@"
@@ -146,9 +155,9 @@ function configure_dask_tls() {
     local old_umask
     old_umask="$(umask)"
     umask 077
-    gcs_cp "${ca_uri}" "${DASK_TLS_DIR}/ca.pem"
-    gcs_cp "${cert_uri}" "${DASK_TLS_DIR}/worker.pem"
-    gcs_cp "${key_uri}" "${DASK_TLS_DIR}/worker-key.pem"
+    execute_with_retries "gcs_cp '${ca_uri}' '${DASK_TLS_DIR}/ca.pem'"
+    execute_with_retries "gcs_cp '${cert_uri}' '${DASK_TLS_DIR}/worker.pem'"
+    execute_with_retries "gcs_cp '${key_uri}' '${DASK_TLS_DIR}/worker-key.pem'"
     cp "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/client.pem"
     cp "${DASK_TLS_DIR}/worker-key.pem" "${DASK_TLS_DIR}/client-key.pem"
     if [[ "$(hostname -s)" == "${MASTER}" ]]; then
@@ -204,7 +213,7 @@ CAEOF
       openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
         -config "${tls_tmp}/ca.cnf" \
         -keyout "${DASK_TLS_DIR}/ca-key.pem" \
-        -out "${DASK_TLS_DIR}/ca.pem" >/dev/null 2>&1
+        -out "${DASK_TLS_DIR}/ca.pem" >/dev/null
 
       # Scheduler certificate with SANs for hostname, FQDN, loopback, and primary IP.
       cat >"${tls_tmp}/scheduler.ext" <<EXTEOF
@@ -218,12 +227,12 @@ EXTEOF
       openssl req -newkey rsa:2048 -nodes \
         -keyout "${DASK_TLS_DIR}/scheduler-key.pem" \
         -out "${tls_tmp}/scheduler.csr" \
-        -subj "/CN=${MASTER}" >/dev/null 2>&1
+        -subj "/CN=${MASTER}" >/dev/null
       openssl x509 -req -in "${tls_tmp}/scheduler.csr" \
         -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" -CAcreateserial \
         -CAserial "${tls_tmp}/ca.srl" \
         -out "${DASK_TLS_DIR}/scheduler.pem" -days 365 \
-        -extfile "${tls_tmp}/scheduler.ext" >/dev/null 2>&1
+        -extfile "${tls_tmp}/scheduler.ext" >/dev/null
 
       # Worker certificate.
       cat >"${tls_tmp}/worker.ext" <<'EXTEOF'
@@ -236,12 +245,12 @@ EXTEOF
       openssl req -newkey rsa:2048 -nodes \
         -keyout "${DASK_TLS_DIR}/worker-key.pem" \
         -out "${tls_tmp}/worker.csr" \
-        -subj "/CN=dask-worker" >/dev/null 2>&1
+        -subj "/CN=dask-worker" >/dev/null
       openssl x509 -req -in "${tls_tmp}/worker.csr" \
         -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" \
         -CAserial "${tls_tmp}/ca.srl" \
         -out "${DASK_TLS_DIR}/worker.pem" -days 365 \
-        -extfile "${tls_tmp}/worker.ext" >/dev/null 2>&1
+        -extfile "${tls_tmp}/worker.ext" >/dev/null
 
       # Client certificate.
       cat >"${tls_tmp}/client.ext" <<'EXTEOF'
@@ -254,12 +263,12 @@ EXTEOF
       openssl req -newkey rsa:2048 -nodes \
         -keyout "${DASK_TLS_DIR}/client-key.pem" \
         -out "${tls_tmp}/client.csr" \
-        -subj "/CN=dask-client" >/dev/null 2>&1
+        -subj "/CN=dask-client" >/dev/null
       openssl x509 -req -in "${tls_tmp}/client.csr" \
         -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" \
         -CAserial "${tls_tmp}/ca.srl" \
         -out "${DASK_TLS_DIR}/client.pem" -days 365 \
-        -extfile "${tls_tmp}/client.ext" >/dev/null 2>&1
+        -extfile "${tls_tmp}/client.ext" >/dev/null
 
       chown root:root "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/ca-key.pem" \
         "${DASK_TLS_DIR}/scheduler.pem" "${DASK_TLS_DIR}/scheduler-key.pem" \
@@ -302,7 +311,7 @@ EXTEOF
       local tls_tmp
       tls_tmp="$(mktemp -d)"
       local downloaded=0
-      for _ in $(seq 1 30); do
+      for attempt in $(seq 1 30); do
         if gcs_cp "${bundle_gcs_uri}" "${tls_tmp}/worker-bundle.tar.gz" >/dev/null 2>&1; then
           downloaded=1
           break
