@@ -184,7 +184,7 @@ function configure_dask_tls() {
       echo "Generating mutual TLS certificates for Dask standalone cluster..."
       local master_fqdn master_ip san_list
       master_fqdn="$(hostname -f 2>/dev/null || echo "${MASTER}")"
-      master_ip="$(hostname -i 2>/dev/null | awk '{print $1}' || true)"
+      master_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
       san_list="DNS:${MASTER},DNS:${master_fqdn},DNS:localhost,IP:127.0.0.1"
       if [[ -n "${master_ip}" && "${master_ip}" != "127.0.0.1" ]]; then
         san_list="${san_list},IP:${master_ip}"
@@ -777,7 +777,9 @@ function main() {
     # Create Dask YARN config file
     configure_dask_yarn
   else
-    configure_dask_tls
+    if [[ "$(hostname -s)" != "${MASTER}" ]]; then
+      configure_dask_tls
+    fi
     # Create Dask service
     install_systemd_dask_service
 
