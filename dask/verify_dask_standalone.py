@@ -1,4 +1,4 @@
-from dask.distributed import Client
+from dask.distributed import Client, Security
 import dask.array as da
 import sys
 import dask_ml
@@ -8,13 +8,28 @@ import numpy as np
 
 print("imports processed")
 
-master_hostname="localhost"
+master_hostname = "localhost"
 if len(sys.argv) > 1:
-  master_hostname=sys.argv[1]
+  master_hostname = sys.argv[1]
 
 print("Master node hostname: " + master_hostname)
+print("Verifying plaintext TCP connection is rejected...")
+try:
+  Client(f"tcp://{master_hostname}:8786", timeout="5s")
+  raise AssertionError("Unauthenticated plaintext TCP connection unexpectedly succeeded!")
+except Exception as exc:
+  if isinstance(exc, AssertionError):
+    raise
+  print(f"Plaintext TCP connection properly rejected: {exc}")
+
 print("timeout here means scheduler service may not be running")
-client = Client(master_hostname+":8786")
+security = Security(
+    tls_ca_file="/etc/dask/tls/ca.pem",
+    tls_client_cert="/etc/dask/tls/client.pem",
+    tls_client_key="/etc/dask/tls/client-key.pem",
+    require_encryption=True,
+)
+client = Client(f"tls://{master_hostname}:8786", security=security)
 
 print("Client instantiated")
 
