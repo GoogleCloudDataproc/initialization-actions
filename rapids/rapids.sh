@@ -374,6 +374,9 @@ function install_systemd_dask_worker() {
   cat <<EOF >"${DASK_WORKER_LAUNCHER}"
 #!/bin/bash
 LOGFILE="/var/log/${DASK_WORKER_SERVICE}.log"
+if [[ -d /usr/local/cuda ]]; then
+  export CUDA_PATH="/usr/local/cuda"
+fi
 nvidia-smi -c DEFAULT
 echo "dask-cuda-worker starting, logging to \${LOGFILE}"
 ${DASK_CONDA_ENV}/bin/dask-cuda-worker "${scheduler_target}" \
@@ -759,6 +762,12 @@ function install_dask_rapids() {
     return 1
   fi
   )
+
+  # Ensure CUDA_PATH is set for non-interactive SSH sessions (e.g., CuPy NVRTC
+  # header lookup on Dataproc 2.1).
+  if [[ -d /usr/local/cuda ]] && ! grep -q '^CUDA_PATH=' /etc/environment 2>/dev/null; then
+    echo 'CUDA_PATH=/usr/local/cuda' >> /etc/environment
+  fi
 }
 
 function main() {
