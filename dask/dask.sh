@@ -729,6 +729,34 @@ function install_dask() {
   mamba="/opt/conda/miniconda3/bin/mamba"
   conda="/opt/conda/miniconda3/bin/conda"
 
+  # Dataproc 2.0 ships mamba 0.23.x which hangs indefinitely resolving current
+  # conda-forge repodata. Use standalone micromamba when mamba < 1.0.
+  local mamba_major=""
+  if [[ -x "${mamba}" ]]; then
+    mamba_major="$("${mamba}" --version 2>/dev/null | awk '/^mamba / {print $2; exit}' | cut -d. -f1)"
+  fi
+  if [[ -n "${mamba_major}" && "${mamba_major}" -lt 1 ]]; then
+    local micromamba="${tmpdir}/micromamba"
+    if [[ ! -x "${micromamba}" ]]; then
+      execute_with_retries "curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C '${tmpdir}' --strip-components=1 bin/micromamba"
+    fi
+    if [[ -x "${micromamba}" ]]; then
+      ( set +e
+        test -d "${DASK_CONDA_ENV}" || \
+          time "${micromamba}" create -r /opt/conda/miniconda3 -n "dask" -y \
+          --channel-priority disabled -c 'conda-forge' -c 'nvidia' \
+          ${CONDA_PACKAGES[*]} \
+          "${python_spec}" \
+          > "${install_log}" 2>&1 && retval=$? || { retval=$? ; cat "${install_log}" ; }
+        sync
+        if [[ "$retval" == "0" ]] ; then
+          exit 0
+        fi
+        exit 1
+      ) && return 0
+    fi
+  fi
+
   ( set +e
   local is_installed=0
   for installer in "${mamba}" "${conda}" ; do
