@@ -108,9 +108,265 @@ yarn:
 EOF
 }
 
+GCS_USE_GCLOUD_STORAGE=""
+
+function gcs_cp() {
+  if [[ -z "${GCS_USE_GCLOUD_STORAGE}" ]]; then
+    if command -v gcloud >/dev/null 2>&1 && gcloud storage --help >/dev/null 2>&1; then
+      GCS_USE_GCLOUD_STORAGE="true"
+    else
+      GCS_USE_GCLOUD_STORAGE="false"
+    fi
+  fi
+  if [[ "${GCS_USE_GCLOUD_STORAGE}" == "true" ]]; then
+    gcloud storage cp "$@"
+  else
+    gsutil cp "$@"
+  fi
+}
+
+function configure_dask_tls() {
+  # Skip cluster-specific TLS generation during custom image pre-init builds.
+  if [[ -z "${ROLE}" || -z "${MASTER}" ]]; then
+    echo "Skipping Dask TLS setup (no active cluster role/master)."
+    return 0
+  fi
+
+  local -r worker_count="$(get_metadata_attribute dataproc-worker-count '0')"
+  local -r ca_uri="$(get_metadata_attribute dask-tls-ca-uri '')"
+  local -r cert_uri="$(get_metadata_attribute dask-tls-cert-uri '')"
+  local -r key_uri="$(get_metadata_attribute dask-tls-key-uri '')"
+
+  getent group dask >/dev/null 2>&1 || groupadd --system dask
+  for svc_user in jupyter yarn dataproc hadoop; do
+    if id "${svc_user}" >/dev/null 2>&1; then
+      usermod -aG dask "${svc_user}"
+    fi
+  done
+
+  mkdir -p "${DASK_TLS_DIR}"
+  chmod 755 "${DASK_TLS_DIR}"
+
+  if [[ -n "${ca_uri}" || -n "${cert_uri}" || -n "${key_uri}" ]]; then
+    if [[ -z "${ca_uri}" || -z "${cert_uri}" || -z "${key_uri}" ]]; then
+      echo "ERROR: dask-tls-ca-uri, dask-tls-cert-uri, and dask-tls-key-uri must all be set together." >&2
+      return 1
+    fi
+    { set +x; } 2>/dev/null
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+    execute_with_retries "gcs_cp '${ca_uri}' '${DASK_TLS_DIR}/ca.pem'"
+    execute_with_retries "gcs_cp '${cert_uri}' '${DASK_TLS_DIR}/worker.pem'"
+    execute_with_retries "gcs_cp '${key_uri}' '${DASK_TLS_DIR}/worker-key.pem'"
+    cp "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/client.pem"
+    cp "${DASK_TLS_DIR}/worker-key.pem" "${DASK_TLS_DIR}/client-key.pem"
+    if [[ "$(hostname -s)" == "${MASTER}" ]]; then
+      cp "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/scheduler.pem"
+      cp "${DASK_TLS_DIR}/worker-key.pem" "${DASK_TLS_DIR}/scheduler-key.pem"
+      chmod 0644 "${DASK_TLS_DIR}/scheduler.pem"
+      chmod 0600 "${DASK_TLS_DIR}/scheduler-key.pem"
+    fi
+    chmod 0644 "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/client.pem"
+    chmod 0600 "${DASK_TLS_DIR}/worker-key.pem"
+    chown root:dask "${DASK_TLS_DIR}/client-key.pem"
+    chmod 0640 "${DASK_TLS_DIR}/client-key.pem"
+    umask "${old_umask}"
+    set -x
+  elif [[ ! -f "${DASK_TLS_DIR}/ca.pem" ]]; then
+    local -r dataproc_bucket="$(get_metadata_attribute dataproc-bucket '')"
+    local -r cluster_uuid="$(get_metadata_attribute dataproc-cluster-uuid '')"
+    local bundle_gcs_uri=""
+    if [[ -n "${dataproc_bucket}" && -n "${cluster_uuid}" ]]; then
+      bundle_gcs_uri="gs://${dataproc_bucket}/dask-tls/${cluster_uuid}/worker-bundle.tar.gz"
+    fi
+
+    if [[ "$(hostname -s)" == "${MASTER}" ]]; then
+      echo "Generating mutual TLS certificates for Dask standalone cluster..."
+      local master_fqdn master_ip san_list
+      master_fqdn="$(hostname -f 2>/dev/null || echo "${MASTER}")"
+      master_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+      san_list="DNS:${MASTER},DNS:${master_fqdn},DNS:localhost,IP:127.0.0.1"
+      if [[ -n "${master_ip}" && "${master_ip}" != "127.0.0.1" ]]; then
+        san_list="${san_list},IP:${master_ip}"
+      fi
+
+      { set +x; } 2>/dev/null
+      local old_umask
+      old_umask="$(umask)"
+      umask 077
+      local tls_tmp
+      tls_tmp="$(mktemp -d)"
+
+      # Ephemeral cluster CA (private key stays strictly on the primary -m node).
+      cat >"${tls_tmp}/ca.cnf" <<CAEOF
+[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+[dn]
+CN = dataproc-dask-ca-${MASTER}
+[v3_ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+CAEOF
+      openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+        -config "${tls_tmp}/ca.cnf" \
+        -keyout "${DASK_TLS_DIR}/ca-key.pem" \
+        -out "${DASK_TLS_DIR}/ca.pem" >/dev/null
+
+      # Scheduler certificate with SANs for hostname, FQDN, loopback, and primary IP.
+      cat >"${tls_tmp}/scheduler.ext" <<EXTEOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth,clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+subjectAltName=${san_list}
+EXTEOF
+      openssl req -newkey rsa:2048 -nodes \
+        -keyout "${DASK_TLS_DIR}/scheduler-key.pem" \
+        -out "${tls_tmp}/scheduler.csr" \
+        -subj "/CN=${MASTER}" >/dev/null
+      openssl x509 -req -in "${tls_tmp}/scheduler.csr" \
+        -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" -CAcreateserial \
+        -CAserial "${tls_tmp}/ca.srl" \
+        -out "${DASK_TLS_DIR}/scheduler.pem" -days 365 \
+        -extfile "${tls_tmp}/scheduler.ext" >/dev/null
+
+      # Worker certificate.
+      cat >"${tls_tmp}/worker.ext" <<'EXTEOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth,clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+EXTEOF
+      openssl req -newkey rsa:2048 -nodes \
+        -keyout "${DASK_TLS_DIR}/worker-key.pem" \
+        -out "${tls_tmp}/worker.csr" \
+        -subj "/CN=dask-worker" >/dev/null
+      openssl x509 -req -in "${tls_tmp}/worker.csr" \
+        -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" \
+        -CAserial "${tls_tmp}/ca.srl" \
+        -out "${DASK_TLS_DIR}/worker.pem" -days 365 \
+        -extfile "${tls_tmp}/worker.ext" >/dev/null
+
+      # Client certificate.
+      cat >"${tls_tmp}/client.ext" <<'EXTEOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+EXTEOF
+      openssl req -newkey rsa:2048 -nodes \
+        -keyout "${DASK_TLS_DIR}/client-key.pem" \
+        -out "${tls_tmp}/client.csr" \
+        -subj "/CN=dask-client" >/dev/null
+      openssl x509 -req -in "${tls_tmp}/client.csr" \
+        -CA "${DASK_TLS_DIR}/ca.pem" -CAkey "${DASK_TLS_DIR}/ca-key.pem" \
+        -CAserial "${tls_tmp}/ca.srl" \
+        -out "${DASK_TLS_DIR}/client.pem" -days 365 \
+        -extfile "${tls_tmp}/client.ext" >/dev/null
+
+      chown root:root "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/ca-key.pem" \
+        "${DASK_TLS_DIR}/scheduler.pem" "${DASK_TLS_DIR}/scheduler-key.pem" \
+        "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/worker-key.pem" \
+        "${DASK_TLS_DIR}/client.pem"
+      chmod 0644 "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/scheduler.pem" \
+        "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/client.pem"
+      chmod 0600 "${DASK_TLS_DIR}/ca-key.pem" "${DASK_TLS_DIR}/scheduler-key.pem" \
+        "${DASK_TLS_DIR}/worker-key.pem"
+      chown root:dask "${DASK_TLS_DIR}/client-key.pem"
+      chmod 0640 "${DASK_TLS_DIR}/client-key.pem"
+
+      if [[ "${worker_count}" != "0" ]]; then
+        if [[ -z "${bundle_gcs_uri}" ]]; then
+          rm -rf "${tls_tmp}"
+          umask "${old_umask}"
+          set -x
+          echo "ERROR: Cannot distribute Dask TLS bundle to workers (dataproc-bucket or dataproc-cluster-uuid missing)." >&2
+          return 1
+        fi
+        tar -czf "${tls_tmp}/worker-bundle.tar.gz" -C "${DASK_TLS_DIR}" \
+          ca.pem worker.pem worker-key.pem client.pem client-key.pem
+        chmod 0600 "${tls_tmp}/worker-bundle.tar.gz"
+        execute_with_retries "gcs_cp '${tls_tmp}/worker-bundle.tar.gz' '${bundle_gcs_uri}'"
+      fi
+
+      rm -rf "${tls_tmp}"
+      umask "${old_umask}"
+      set -x
+    else
+      if [[ -z "${bundle_gcs_uri}" ]]; then
+        echo "ERROR: Cannot fetch Dask TLS bundle from GCS (dataproc-bucket or dataproc-cluster-uuid missing)." >&2
+        return 1
+      fi
+      echo "Fetching Dask mutual TLS bundle from cluster staging bucket..."
+      { set +x; } 2>/dev/null
+      local old_umask
+      old_umask="$(umask)"
+      umask 077
+      local tls_tmp
+      tls_tmp="$(mktemp -d)"
+      local downloaded=0
+      for attempt in $(seq 1 30); do
+        if gcs_cp "${bundle_gcs_uri}" "${tls_tmp}/worker-bundle.tar.gz" >/dev/null 2>&1; then
+          downloaded=1
+          break
+        fi
+        sleep 10
+      done
+      if [[ "${downloaded}" != "1" ]]; then
+        rm -rf "${tls_tmp}"
+        umask "${old_umask}"
+        set -x
+        echo "ERROR: Timed out waiting for Dask TLS bundle at ${bundle_gcs_uri}" >&2
+        return 1
+      fi
+      tar -xzf "${tls_tmp}/worker-bundle.tar.gz" -C "${DASK_TLS_DIR}"
+      chown root:root "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/worker.pem" \
+        "${DASK_TLS_DIR}/worker-key.pem" "${DASK_TLS_DIR}/client.pem"
+      chmod 0644 "${DASK_TLS_DIR}/ca.pem" "${DASK_TLS_DIR}/worker.pem" "${DASK_TLS_DIR}/client.pem"
+      chmod 0600 "${DASK_TLS_DIR}/worker-key.pem"
+      chown root:dask "${DASK_TLS_DIR}/client-key.pem"
+      chmod 0640 "${DASK_TLS_DIR}/client-key.pem"
+      rm -rf "${tls_tmp}"
+      umask "${old_umask}"
+      set -x
+    fi
+  fi
+
+  mkdir -p /etc/dask
+  cat <<EOF >/etc/dask/distributed.yaml
+distributed:
+  comm:
+    require-encryption: true
+    tls:
+      ca-file: ${DASK_TLS_DIR}/ca.pem
+      scheduler:
+        cert: ${DASK_TLS_DIR}/scheduler.pem
+        key: ${DASK_TLS_DIR}/scheduler-key.pem
+      worker:
+        cert: ${DASK_TLS_DIR}/worker.pem
+        key: ${DASK_TLS_DIR}/worker-key.pem
+      client:
+        cert: ${DASK_TLS_DIR}/client.pem
+        key: ${DASK_TLS_DIR}/client-key.pem
+EOF
+  chmod 0644 /etc/dask/distributed.yaml
+}
+
 function install_systemd_dask_worker() {
   echo "Installing systemd Dask Worker service..."
   local -r dask_worker_local_dir="/tmp/${DASK_WORKER_SERVICE}"
+  local -r worker_count="$(get_metadata_attribute dataproc-worker-count '0')"
+  local scheduler_target="tls://${MASTER}:8786"
+  if [[ "${worker_count}" == "0" ]]; then
+    scheduler_target="tls://127.0.0.1:8786"
+  fi
 
   mkdir -p "${dask_worker_local_dir}"
 
@@ -120,7 +376,12 @@ function install_systemd_dask_worker() {
 #!/bin/bash
 LOGFILE="/var/log/${DASK_WORKER_SERVICE}.log"
 echo "dask worker starting, logging to \${LOGFILE}"
-${DASK_CONDA_ENV}/bin/dask worker "${MASTER}:8786" --local-directory="${dask_worker_local_dir}" --memory-limit=auto >> "\${LOGFILE}" 2>&1
+${DASK_CONDA_ENV}/bin/dask worker "${scheduler_target}" \
+  --tls-ca-file "${DASK_TLS_DIR}/ca.pem" \
+  --tls-cert "${DASK_TLS_DIR}/worker.pem" \
+  --tls-key "${DASK_TLS_DIR}/worker-key.pem" \
+  --local-directory="${dask_worker_local_dir}" \
+  --memory-limit=auto >> "\${LOGFILE}" 2>&1
 EOF
 
   chmod 750 "${DASK_WORKER_LAUNCHER}"
@@ -136,7 +397,7 @@ ExecStart=/bin/bash -c 'exec ${DASK_WORKER_LAUNCHER}'
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod a+r "${dask_service_file}"
+  chmod 0644 "${dask_service_file}"
 
   systemctl daemon-reload
 
@@ -146,7 +407,6 @@ EOF
   else
     local RUN_WORKER_ON_MASTER="$(get_metadata_attribute dask-worker-on-master 'true')"
     # Enable service on single-node cluster (no workers)
-    local worker_count="$(get_metadata_attribute dataproc-worker-count)"
     if [[ "${worker_count}" == "0" || "${RUN_WORKER_ON_MASTER}" == "true" ]]; then
       enable_worker_service="1"
     fi
@@ -163,6 +423,11 @@ function install_systemd_dask_scheduler() {
   if [[ "$(hostname -s)" != "${MASTER}" ]]; then return ; fi
   echo "Installing systemd Dask Scheduler service..."
   local -r dask_scheduler_local_dir="/tmp/${DASK_SCHEDULER_SERVICE}"
+  local -r worker_count="$(get_metadata_attribute dataproc-worker-count '0')"
+  local scheduler_host="${MASTER}"
+  if [[ "${worker_count}" == "0" ]]; then
+    scheduler_host="127.0.0.1"
+  fi
 
   mkdir -p "${dask_scheduler_local_dir}"
 
@@ -172,7 +437,14 @@ function install_systemd_dask_scheduler() {
 #!/bin/bash
 LOGFILE="/var/log/${DASK_SCHEDULER_SERVICE}.log"
 echo "dask scheduler starting, logging to \${LOGFILE}"
-${DASK_CONDA_ENV}/bin/dask scheduler >> "\${LOGFILE}" 2>&1
+${DASK_CONDA_ENV}/bin/dask scheduler \
+  --host "${scheduler_host}" \
+  --port 8786 \
+  --dashboard-address 127.0.0.1:8787 \
+  --tls-ca-file "${DASK_TLS_DIR}/ca.pem" \
+  --tls-cert "${DASK_TLS_DIR}/scheduler.pem" \
+  --tls-key "${DASK_TLS_DIR}/scheduler-key.pem" \
+  >> "\${LOGFILE}" 2>&1
 EOF
 
   chmod 750 "${DASK_SCHEDULER_LAUNCHER}"
@@ -188,7 +460,7 @@ ExecStart=/bin/bash -c 'exec ${DASK_SCHEDULER_LAUNCHER}'
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod a+r "${dask_service_file}"
+  chmod 0644 "${dask_service_file}"
 
   systemctl daemon-reload
 
@@ -216,7 +488,7 @@ function configure_knox_for_dask() {
   local DASK_UI_PORT=8787
   if [[ -f /etc/knox/conf/topologies/default.xml ]]; then
     sed -i \
-      "/<\/topology>/i <service><role>DASK<\/role><url>http://localhost:${DASK_UI_PORT}<\/url><\/service> <service><role>DASKWS<\/role><url>ws:\/\/${MASTER}:${DASK_UI_PORT}<\/url><\/service>" \
+      "/<\/topology>/i <service><role>DASK<\/role><url>http://localhost:${DASK_UI_PORT}<\/url><\/service> <service><role>DASKWS<\/role><url>ws:\/\/localhost:${DASK_UI_PORT}<\/url><\/service>" \
       /etc/knox/conf/topologies/default.xml
   fi
 
@@ -457,6 +729,34 @@ function install_dask() {
   mamba="/opt/conda/miniconda3/bin/mamba"
   conda="/opt/conda/miniconda3/bin/conda"
 
+  # Dataproc 2.0 ships mamba 0.23.x which hangs indefinitely resolving current
+  # conda-forge repodata. Use standalone micromamba when mamba < 1.0.
+  local mamba_major=""
+  if [[ -x "${mamba}" ]]; then
+    mamba_major="$("${mamba}" --version 2>/dev/null | awk '/^mamba / {print $2; exit}' | cut -d. -f1)"
+  fi
+  if [[ -n "${mamba_major}" && "${mamba_major}" -lt 1 ]]; then
+    local micromamba="${tmpdir}/micromamba"
+    if [[ ! -x "${micromamba}" ]]; then
+      execute_with_retries "curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C '${tmpdir}' --strip-components=1 bin/micromamba"
+    fi
+    if [[ -x "${micromamba}" ]]; then
+      ( set +e
+        test -d "${DASK_CONDA_ENV}" || \
+          time "${micromamba}" create -r /opt/conda/miniconda3 -n "dask" -y \
+          --channel-priority disabled -c 'conda-forge' -c 'nvidia' \
+          ${CONDA_PACKAGES[*]} \
+          "${python_spec}" \
+          > "${install_log}" 2>&1 && retval=$? || { retval=$? ; cat "${install_log}" ; }
+        sync
+        if [[ "$retval" == "0" ]] ; then
+          exit 0
+        fi
+        exit 1
+      ) && return 0
+    fi
+  fi
+
   ( set +e
   local is_installed=0
   for installer in "${mamba}" "${conda}" ; do
@@ -481,6 +781,12 @@ function install_dask() {
 }
 
 function main() {
+  # Stage/generate mutual TLS certificates early on the primary -m node before
+  # Conda installation so workers do not block waiting on the bundle.
+  if [[ "${DASK_RUNTIME}" == "standalone" && "$(hostname -s)" == "${MASTER}" ]]; then
+    configure_dask_tls
+  fi
+
   # Install Dask
   install_dask
 
@@ -490,6 +796,9 @@ function main() {
     # Create Dask YARN config file
     configure_dask_yarn
   elif [[ "${DASK_RUNTIME}" == "standalone" ]]; then
+    if [[ "$(hostname -s)" != "${MASTER}" ]]; then
+      configure_dask_tls
+    fi
     # Create Dask service
     install_systemd_dask_service
 
@@ -506,7 +815,7 @@ function main() {
 
     configure_knox_for_dask
 
-    local DASK_CLOUD_LOGGING="$(get_metadata_attribute dask-cloud-logging || echo 'false')"
+    local DASK_CLOUD_LOGGING="$(get_metadata_attribute dask-cloud-logging 'false')"
     if [[ "${DASK_CLOUD_LOGGING}" == "true" ]]; then
       configure_fluentd_for_dask
     fi
@@ -585,12 +894,13 @@ function prepare_to_install() {
   readonly MASTER=$(get_metadata_attribute dataproc-master)
 
   # Dask config
-  DASK_RUNTIME="$(get_metadata_attribute dask-runtime || echo 'standalone')"
+  DASK_RUNTIME="$(get_metadata_attribute dask-runtime 'standalone')"
   readonly DASK_RUNTIME
   readonly DASK_SERVICE=dask-cluster
   readonly DASK_WORKER_SERVICE=dask-worker
   readonly DASK_SCHEDULER_SERVICE=dask-scheduler
   readonly DASK_CONDA_ENV="/opt/conda/miniconda3/envs/dask"
+  readonly DASK_TLS_DIR="/etc/dask/tls"
 
   # Knox config
   readonly KNOX_HOME=/usr/lib/knox
