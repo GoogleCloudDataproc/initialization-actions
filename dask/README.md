@@ -87,13 +87,25 @@ gcloud dataproc clusters create ${CLUSTER_NAME} \
 
 #### Dask standalone
 
+In `standalone` mode, the scheduler enforces mutual TLS (`tls://`,
+`require-encryption: true`) with cluster certificates stored under
+`/etc/dask/tls/` and default client TLS settings configured in
+`/etc/dask/distributed.yaml`. On single-node clusters, the scheduler binds
+strictly to `127.0.0.1:8786`. The Dask dashboard binds to `127.0.0.1:8787`.
+
+Service accounts (`jupyter`, `yarn`, `dataproc`, `hadoop`) are added to the
+`dask` group so they can read `/etc/dask/tls/client-key.pem`. Interactive SSH
+users can run `sudo usermod -aG dask "$USER"` (and re-login) to grant non-root
+client access.
+
 ```python
 from dask.distributed import Client
 import dask.array as da
 
 import numpy as np
 
-client = Client("localhost:8786")
+# Uses /etc/dask/distributed.yaml mutual TLS defaults automatically
+client = Client("tls://<cluster-name>-m:8786")
 
 x = da.sum(np.ones(5))
 x.compute()
@@ -150,7 +162,7 @@ For `standalone` mode, you can access the native Dask UI in one of the following
 is enabled, the Dask UI can be accessible through `https://<id>-dot-<region>.dataproc.googleusercontent.com/gateway/default/dask`.
 
 2) Create an [SSH port forwarding](https://cloud.google.com/dataproc/docs/concepts/accessing/cluster-web-interfaces#can_i_use_local_port_forwarding_instead_of_a_socks_proxy)
-by running `gcloud compute ssh ${vm} --zone="${zone}" -- -L ":8787:${vm}:8787" -N`
+by running `gcloud compute ssh ${vm} --zone="${zone}" -- -L "8787:127.0.0.1:8787" -N`
 on the local machine, then access the Dask UI through `http://localhost:8787` in
 the browser.
 
@@ -166,8 +178,12 @@ UI by following these [instructions](https://jcristharif.com/skein/web-ui.html).
 
 This initialization action supports the following `metadata` fields:
 
-*   `dask-runtime=yarn|standalone`: Dask runtime. Default is `yarn`.
-*   `dask-worker-on-master`: Treat Dask master node as an additional worker.
+*   `dask-runtime=yarn|standalone`: Dask runtime. Default is `standalone`.
+*   `dask-worker-on-master`: Treat Dask -m node as an additional worker.
     Default is `true`.
 *   `dask-cloud-logging`: Whether to enable Cloud Logging for Dask logs, only applies
     to standalone mode. Possible values are `true` and `false`, the default is `false`.
+*   `dask-tls-ca-uri`, `dask-tls-cert-uri`, `dask-tls-key-uri`: Optional GCS
+    URIs for user-managed mutual TLS certificates (PEM). When omitted, an
+    ephemeral cluster CA and mutual TLS keypairs are generated automatically
+    under `/etc/dask/tls/`.

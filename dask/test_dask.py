@@ -20,7 +20,7 @@ class DaskTestCase(DataprocTestCase):
 
     def verify_dask_standalone(self, name, master_hostname):
         script=self.DASK_STANDALONE_TEST_SCRIPT
-        verify_cmd = "/opt/conda/miniconda3/envs/dask/bin/python {} {}".format(
+        verify_cmd = "sudo /opt/conda/miniconda3/envs/dask/bin/python {} {}".format(
             script,
             master_hostname
         )
