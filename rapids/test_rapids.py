@@ -52,6 +52,8 @@ class RapidsTestCase(DataprocTestCase):
   )
   def test_rapids_dask(self, configuration, machine_suffixes, accelerator,
                        dask_runtime):
+    if self.getImageOs() == "ubuntu" and self.getImageVersion() <= pkg_resources.parse_version("2.0"):
+      self.skipTest("RAPIDS >= 24.08 requires glibc >= 2.28 (Ubuntu 18.04 has glibc 2.27)")
 
     metadata = "gpu-driver-provider=NVIDIA,rapids-runtime=DASK"
     if dask_runtime:

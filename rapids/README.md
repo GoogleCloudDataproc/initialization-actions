@@ -359,9 +359,12 @@ gcloud dataproc clusters create $CLUSTER_NAME \
 ### Run RAPIDS Accelerator For Dask workload
 
 Once the cluster has been created, if using `standalone` mode, the Dask
-scheduler listens for workers on port `8786`, and its status dashboard is on
-port `8787` on the Dataproc master node. These ports can be changed by
-modifying the `install_systemd_dask_service` function in the initialization action script.
+scheduler enforces mutual TLS (`tls://`, `require-encryption: true`) on port
+`8786` using certificates under `/etc/dask/tls/` (with default client config in
+`/etc/dask/distributed.yaml`), binds strictly to `127.0.0.1:8786` on
+single-node clusters, and binds its status dashboard to `127.0.0.1:8787` on the
+primary `-m` node. These ports can be changed by modifying the
+`install_systemd_dask_service` function in the initialization action script.
 
 To connect to the Dask web interface, you will need to create an SSH tunnel as
 described in the
