@@ -770,6 +770,9 @@ function install_dask_rapids() {
           echo 'CUDA_PATH=/usr/local/cuda' >> /etc/environment
         fi
         return 0
+      } || {
+        echo "failed to install dask-rapids with micromamba"
+        return 1
       }
     fi
   fi
